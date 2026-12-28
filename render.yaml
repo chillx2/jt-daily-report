@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: jt-daily-report-bot
+    runtime: python
+    buildCommand: pip install -r requirements-cloud.txt
+    startCommand: python cloud_bot_service.py
+    plan: free
+    autoDeploy: true
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.8
+      - key: GITHUB_REPOSITORY
+        value: chillx2/jt-daily-report
+      - key: VAULT_REPOSITORY
+        value: chillx2/jt-report-vault
+      - key: GITHUB_TOKEN
+        sync: false

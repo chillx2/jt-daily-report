@@ -1,0 +1,121 @@
+name: J&T Daily Report (12:00, 14:00 & 21:30)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_mode:
+        description: 'Execution mode'
+        required: false
+        default: 'personal'
+      report_period:
+        description: 'Report period'
+        required: false
+        default: 'auto'
+      source_bot:
+        description: 'Source bot'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jt-daily-report-singleton
+  cancel-in-progress: ${{ inputs.target_mode == 'login' }}
+
+jobs:
+  run-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TZ: Asia/Bangkok
+      QUIET_PUBLIC_LOGS: '1'
+      VAULT_REPOSITORY: chillx2/jt-report-vault
+      LINE_TARGET_MODE: ${{ inputs.target_mode || 'personal' }}
+      REPORT_PERIOD: ${{ inputs.report_period || 'auto' }}
+      SOURCE_BOT: ${{ inputs.source_bot || '' }}
+      GITHUB_RUN_ID: ${{ github.run_id }}
+      GITHUB_REPOSITORY: ${{ github.repository }}
+      GITHUB_REF_NAME: main
+      LINE_CHANNEL_ACCESS_TOKEN: ${{ secrets.LINE_CHANNEL_ACCESS_TOKEN }}
+      LINE_NOON_TOKEN: ${{ secrets.LINE_NOON_TOKEN }}
+      LINE_SUMMARY_BOT_TOKEN: ${{ secrets.LINE_SUMMARY_BOT_TOKEN }}
+      LINE_GROUP_ID: ${{ secrets.LINE_GROUP_ID }}
+      LINE_SUMMARY_GROUP_ID: ${{ secrets.LINE_SUMMARY_GROUP_ID }}
+      LINE_PERSONAL_USER_ID: ${{ secrets.LINE_PERSONAL_USER_ID }}
+      LINE_SUMMARY_PERSONAL_USER_ID: ${{ secrets.LINE_SUMMARY_PERSONAL_USER_ID }}
+      JT_USERNAME: ${{ secrets.JT_USERNAME }}
+      JT_PASSWORD: ${{ secrets.JT_PASSWORD }}
+      JT_TOTP_SECRET: ${{ secrets.JT_TOTP_SECRET }}
+      JT_STATE_KEY: ${{ secrets.JT_STATE_KEY }}
+      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+      GITHUB_TOKEN: ${{ secrets.GH_PAT }}
+    steps:
+      - name: Checkout private engine
+        uses: actions/checkout@v4
+        with:
+          repository: chillx2/jt-report-vault
+          token: ${{ secrets.GH_PAT }}
+          path: _vault
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache runtime dependencies
+        if: env.LINE_TARGET_MODE != 'toggle_standby_on' && env.LINE_TARGET_MODE != 'toggle_standby_off'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/pip
+            ~/.cache/ms-playwright
+            /tmp/cloudflared
+          key: ${{ runner.os }}-pw-cf-v3-${{ hashFiles('_vault/requirements.txt') }}
+
+      - name: Install dependencies
+        working-directory: _vault
+        run: |
+          if [ "$LINE_TARGET_MODE" = "toggle_standby_on" ] || [ "$LINE_TARGET_MODE" = "toggle_standby_off" ] || [ "$LINE_TARGET_MODE" = "cached_summary_group" ]; then
+            pip install -q requests cryptography
+          else
+            if [ -d "./fonts" ]; then
+              sudo mkdir -p /usr/local/share/fonts/truetype/custom
+              sudo cp -f ./fonts/*.ttf /usr/local/share/fonts/truetype/custom/ >/dev/null 2>&1 || true
+              sudo fc-cache -f >/dev/null 2>&1 || true
+            fi
+            if [ "$LINE_TARGET_MODE" != "login" ] && [[ "$LINE_TARGET_MODE" != summary* ]]; then
+              timeout 30s sudo apt-get update -qq >/dev/null 2>&1 || true
+              timeout 45s sudo apt-get install -y -qq --no-install-recommends fonts-thai-tlwg tesseract-ocr >/dev/null 2>&1 || true
+            fi
+            pip install -q -r requirements.txt
+            playwright install chromium >/dev/null 2>&1
+          fi
+
+      - name: Execute job
+        working-directory: _vault
+        run: |
+          echo ">> Starting automated workflow task..."
+          set +e
+          python -m jtreport >/tmp/jt_private_run.log 2>&1
+          EXIT_CODE=$?
+          set -e
+          rm -f /tmp/jt_private_run.log
+          echo ">> Workflow task finished (exit=${EXIT_CODE})"
+          exit $EXIT_CODE
+
+      - name: Notify owner on infrastructure failure
+        if: failure()
+        working-directory: _vault
+        run: |
+          if [ -f .jt_error_notified ]; then
+            exit 0
+          fi
+          if [ -n "$LINE_CHANNEL_ACCESS_TOKEN" ] && [ -n "$LINE_PERSONAL_USER_ID" ]; then
+            curl -s -o /dev/null -X POST https://api.line.me/v2/bot/message/push               -H "Content-Type: application/json"               -H "Authorization: Bearer ${LINE_CHANNEL_ACCESS_TOKEN}"               -d "{"to":"${LINE_PERSONAL_USER_ID}","messages":[{"type":"text","text":"⚠️ ระบบอัตโนมัติบน GitHub ขัดข้อง (Run ID: ${GITHUB_RUN_ID}) กรุณาสั่งรันใหม่อีกครั้งครับ"}]}" || true
+          fi
